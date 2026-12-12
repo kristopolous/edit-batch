@@ -1,8 +1,8 @@
 # edit-batch
 
-Batch image processing with [FLUX.2 [klein 9B] Q4_K_M GGUF](https://huggingface.co/unsloth/FLUX.2-klein-9B-GGUF), [FLUX.3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein), [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image), [HiDream-O1-Image](https://huggingface.co/HiDream-ai/HiDream-O1-Image), [Boogu-Image-0.1-Edit](https://huggingface.co/Boogu/Boogu-Image-0.1-Edit), or [Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) including the uncensored models when available using both sd.cpp and transformers with hardware detection.
+Batch image processing with [FLUX.2 klein 9B Q4_K_M GGUF](https://huggingface.co/unsloth/FLUX.2-klein-9B-GGUF), [FLUX.3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein), [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image), [HiDream-O1-Image](https://huggingface.co/HiDream-ai/HiDream-O1-Image), [Boogu-Image-0.1-Edit](https://huggingface.co/Boogu/Boogu-Image-0.1-Edit), [Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), or [Ideogram 4.6 dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) including the uncensored models when available using both sd.cpp and transformers with hardware detection.
 
-Run the same prompt across many images with dynamic prompting, static and dynamic reference images, support for multiple generations and step count modification along with multiple text encoders and loras. Optionally use FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, or Qwen-Image-2.1 as the backend model.
+Run the same prompt across many images with dynamic prompting, static and dynamic reference images, support for multiple generations and step count modification along with multiple text encoders and loras. Optionally use FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev as the backend model.
 
 Repos, GGUFs, and other dependencies are cached under `~/.cache/flux-batch/`.
 
@@ -14,10 +14,11 @@ A second, simpler entrypoint — **`flux-batch`** — runs FLUX.2 [klein] or **B
 # Base dependencies for all backends (flux, hidream, boogu)
 uv pip install -r pyproject.toml          # or: pip install -r requirements.txt
 
-# Qwen-Image-2.1 (--model qwen-image-2.1) and FLUX.3 Image Klein (--model flux3)
-# additionally require a diffusers build with QwenImage21Pipeline / Flux3Transformer2DModel
-# (not yet in pip releases) plus transformers>=5.17:
-uv pip install "git+https://github.com/huggingface/diffusers" "transformers>=5.17"
+# Qwen-Image-2.1 (--model qwen-image-2.1), FLUX.3 Image Klein (--model flux3) and
+# Ideogram 4.6 dev (--model ideogram) additionally require a diffusers build with
+# QwenImage21Pipeline / Flux3Transformer2DModel / Ideogram46Pipeline (not yet in pip
+# releases) plus transformers>=5.18:
+uv pip install "git+https://github.com/huggingface/diffusers" "transformers>=5.18"
 ```
 
 **`flash-attn` is optional** and excluded from the base install. It builds from source (no prebuilt wheel covers this platform) and needs a CUDA toolkit (`nvcc`); it is also missing torch from its own build env, so the isolated build fails without one. No backend imports or requires it — attention falls back automatically — so only install it on a machine with the CUDA toolkit where you want the flash kernels:
@@ -325,6 +326,37 @@ edit-batch -m minimax -o out/ -p prompt.txt --width 2048 --height 2048
 **Steps are fixed at 6** (the per-step output heads are distilled for exactly 6 NFEs on the checkpoint's own sigma schedule), so `-s` is ignored and there is no guidance scale or negative prompt.
 
 **License:** the [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) is territorial (per the community quantizers' read of it, it excludes the US/EU/UK/KR) and forbids circumventing its safety guardrails — check it before use.
+
+### Ideogram 4.6 dev Mode
+
+Use `--model ideogram` to run [Ideogram 4.6 dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev), Ideogram's open-weight 9.3B editing/generation model built for precise edits: it changes what the prompt asks for and keeps the rest of the image. A fully single-stream DiT whose text encoder is Qwen3-VL-8B-Instruct, sampled **without classifier-free guidance in 12 steps** (one transformer pass per step).
+
+The weights are **gated**: accept the [Ideogram 4.6 Non-Commercial license](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) on the model page, then `huggingface-cli login` (or `export HF_TOKEN=...`).
+
+```bash
+# Image editing (input image is the edit target; output comes back at its size)
+edit-batch --model ideogram -i "*.jpg" -o out/ -p prompt.txt
+
+# Text-to-image (no input: -w/-h required, else 1024x1024)
+edit-batch --model ideogram -o out/ -p prompt.txt --width 1024 --height 1024
+
+# Quantized weights on a 24 GB card (fp8 ~21 GB / nf4 ~14 GB downloads incl. encoder+VAE)
+edit-batch --model ideogram --ideogram-model ideogram-ai/Ideogram-4.6-dev-nf4 -i "*.jpg" -o out/ -p prompt.txt
+```
+
+**Prompting:** describe **one change at a time** and say what to keep ("change the coat to deep green, keep everything else the same") — chain results back in as inputs for multi-turn edits. Plain natural language works; Ideogram's structured JSON captions give more control (color palettes, bounding boxes) but there is no magic-prompt upsampler wired in here yet.
+
+**Multi-reference:** pass references with `-r`/`-rf`/inline `ref:` like the other edit backends (the `-i` input image is the first reference); refer to them by position in the prompt ("put the jacket from image 2 on the person in image 1"). The pipeline's limit is a token budget (~20480 ref tokens; ~16 full-size refs), and oversized references are auto-resized. `--ideogram-refs-per-image` round-robins the pool like the other backends.
+
+**Sizing:** with an input image, omit `-w`/`-h` — the edit comes back at the reference's size (snapped to a 32px grid), which is what precise editing wants. Text-to-image needs explicit dimensions; sides must be multiples of 16, ≥256, aspect ratio ≤6:1, and total pixels ≤4096×4096.
+
+**Steps:** the recommended preset is 12 steps at guidance 1.0 (no CFG); `-s` overrides the step count. `--guidance-scale > 1` adds a negative-prompt pass per step — only useful for LoRAs trained with caption dropout (`--ideogram-negative-prompt`).
+
+**Snapback:** on by default, the pipeline re-blends the reference image's colors/details back onto the edit (needs opencv-python, already in requirements); disable with `--ideogram-no-snapback`.
+
+**Memory:** always runs with CPU offload. The bf16 repo is a 38 GB download; on a 24 GB card use the [fp8](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-fp8) or [nf4](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-nf4) weights via `--ideogram-model` (the loader detects the quantization from the checkpoint).
+
+**License:** code is Apache-2.0; the weights are non-commercial (commercial use allowed under US$1M annual revenue). Check it before building on outputs.
 
 ### BRIA Fibo 2.0 Mode (`flux-batch`)
 

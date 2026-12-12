@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch-process images through FLUX.2 klein (GGUF Q4), FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, or Qwen-Image-2.1 with a single prompt."""
+"""Batch-process images through FLUX.2 klein (GGUF Q4), FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev with a single prompt."""
 
 import argparse
 import json
@@ -107,6 +107,19 @@ MM3_CFG = 1.0  # guidance-distilled, no CFG
 MM3_SIGMAS = "minimax-h3-image"  # the checkpoint's own sample_sigmas schedule
 MM3_MAX_CONDITION_IMAGES = 16  # the model supports up to 16 reference images
 MM3_DEFAULT_MAX_SIDE = 2048  # 2 MP default; the model's working range is 4-20 MP (raise with -w/-h)
+
+# Ideogram 4.6 dev (ideogram-ai): 9.3B single-stream DiT editing/generation model whose
+# text encoder is Qwen3-VL-8B-Instruct. Runs without classifier-free guidance (one
+# transformer pass per step) in 12 steps. Gated + non-commercial weights: accept the
+# Ideogram 4.6 Non-Commercial license on the model page, then `huggingface-cli login`
+# (or HF_TOKEN). The bf16 weights are 38 GB; fp8/nf4 quantized repos fit 24 GB VRAM and
+# are selectable with --ideogram-model.
+IDEOGRAM46_MODEL = "ideogram-ai/Ideogram-4.6-dev"
+IDEOGRAM46_STEPS = 12  # the recommended V4_6_TURBO_12 preset; -s overrides
+# The hard reference limit is a token budget (20480 ref tokens total), not an image count:
+# a 1024² reference costs ~1k tokens, so ~16 full-size refs fit. Generous cap for the
+# round-robin truncation; oversized refs are auto-resized by the pipeline anyway.
+IDEOGRAM46_MAX_CONDITION_IMAGES = 16
 
 LORA_CACHE_DIR = Path.home() / ".cache" / "flux-batch" / "loras"
 LORA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -443,7 +456,7 @@ def apply_canny(skeleton):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Batch image processing with FLUX.2 klein Q4 GGUF, FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, or Qwen-Image-2.1",
+        description="Batch image processing with FLUX.2 klein Q4 GGUF, FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -484,7 +497,7 @@ def main():
     ## -h is help
     parser.add_argument("--height", type=int, help="Explicit output height (enforced)")
     parser.add_argument("-i", "--in", dest="input_glob", help="Glob pattern for input images (e.g. '*.jpg')")
-    parser.add_argument("-m", "--model", default="flux", choices=["flux", "hidream", "boogu", "qwen-image-2.1", "flux3", "minimax"], help="Model to use (default: flux)")
+    parser.add_argument("-m", "--model", default="flux", choices=["flux", "hidream", "boogu", "qwen-image-2.1", "flux3", "minimax", "ideogram"], help="Model to use (default: flux)")
     parser.add_argument("-o", "--out", required=True, dest="output_dir", help="Directory to write output images")
     parser.add_argument("-p", "--prompt", required=True, help="Prompt from a file applied to every image")
     parser.add_argument("-r", "--ref", action="append", dest="refs", metavar="IMAGE", help="Reference image(s), can be specified multiple times")
@@ -517,6 +530,11 @@ def main():
     parser.add_argument("--mm3-llm", help=f"MiniMax-H3-Image text encoder GGUF for --model minimax (default: {MM3_SD_TE} from {MM3_SD_TE_REPO})")
     parser.add_argument("--mm3-vae", help=f"MiniMax-H3-Image VAE for --model minimax (default: {MM3_SD_VAE} from {MM3_SD_VAE_REPO})")
     parser.add_argument("--mm3-refs-per-image", type=int, default=1, help="MiniMax-H3-Image only: round-robin ref distribution like --qwen-refs-per-image (default: 1; up to 16 refs are supported). 0 = single-image edit mode (the -i input only)")
+    parser.add_argument("--ideogram-model", default=IDEOGRAM46_MODEL, help=f"Ideogram 4.6 dev model repo or local dir (default: {IDEOGRAM46_MODEL}; the fp8/nf4 quantized repos fit 24 GB VRAM)")
+    parser.add_argument("--ideogram-refs-per-image", type=int, default=1, help="Ideogram 4.6 only: round-robin ref distribution like --qwen-refs-per-image (default: 1). 0 = single-image edit mode (the -i input only). Without any refs the model does text-to-image at -w/-h")
+    parser.add_argument("--ideogram-no-snapback", action="store_true", help="Ideogram 4.6 only: disable snapback (the pipeline re-blends the reference image's colors/details back onto the edit; it needs opencv-python)"),
+    parser.add_argument("--ideogram-negative-prompt", default="", help="Ideogram 4.6 only: negative prompt. Only used when --guidance-scale > 1; the released model was not trained for CFG")
+    parser.add_argument("--ideogram-weights-repo", help="Override the weights repo in --ideogram-model (e.g. ideogram-ai/Ideogram-4.6-dev-fp8) while keeping the pipeline structure from --ideogram-model")
     parser.add_argument('--offset', type=int, default=0, help='Start reading prompt file from this line (default: 0)')
     parser.add_argument('-nc', '--no-clobber', action='store_true', dest='nc', help='No Clobber')
 
@@ -580,7 +598,7 @@ def main():
     def assemble_edit_refs(i, input_image, inpath, inline_ref_paths, inline_ref_images,
                            cum_outs, ref_file_content, ref_file_images, refs_per_image,
                            max_refs, label):
-        """Assemble condition images for a unified edit model (Qwen-Image-2.1, FLUX.3).
+        """Assemble condition images for a unified edit model (Qwen-Image-2.1, FLUX.3, Ideogram 4.6).
 
         Order: input image (edit target), then up to refs_per_image refs cycled
         round-robin from the -r/-rf/inline pool by image index (0 = input-only edit
@@ -1070,6 +1088,46 @@ def main():
         t1 = time.time()
         print(f"ControlNet pipeline ready in {t1 - t0:.1f}s", file=sys.stderr)
         skeleton_cache = {}
+    elif args.model == "ideogram":
+        try:
+            from diffusers import Ideogram46Pipeline
+        except ImportError:
+            print("Error: --model ideogram requires a diffusers build with Ideogram 4.6 support (Ideogram46Pipeline).", file=sys.stderr)
+            print("       Install: pip install -U 'git+https://github.com/huggingface/diffusers' 'transformers>=5.18'", file=sys.stderr)
+            sys.exit(1)
+        import transformers as _igt
+        try:
+            _iver = tuple(int(p) for p in _igt.__version__.split(".")[:2])
+        except Exception:
+            _iver = (0, 0)
+        if _iver < (5, 18):
+            print(f"Error: --model ideogram requires transformers>=5.18 (found {_igt.__version__}).", file=sys.stderr)
+            print("       Install: pip install -U 'transformers>=5.18'", file=sys.stderr)
+            sys.exit(1)
+        if args.guidance_scale is not None and args.guidance_scale != 1.0:
+            print(f"Warning: Ideogram 4.6 was released without CFG; --guidance-scale {args.guidance_scale} adds a negative-prompt pass per step (for caption-dropout LoRAs).", file=sys.stderr)
+        ideogram_snapback = not args.ideogram_no_snapback
+        if ideogram_snapback:
+            try:
+                import cv2  # noqa: F401
+            except ImportError:
+                print("Warning: snapback needs opencv-python; disabling it (pip install opencv-python to re-enable).", file=sys.stderr)
+                ideogram_snapback = False
+        print(f"Loading Ideogram 4.6 dev from {args.ideogram_model} ...", file=sys.stderr)
+        t0 = time.time()
+        try:
+            pipe = Ideogram46Pipeline.from_pretrained(
+                args.ideogram_weights_repo or args.ideogram_model,
+                torch_dtype=torch.bfloat16,
+            )
+        except Exception as e:
+            print(f"Error: failed to load {args.ideogram_model}: {e}", file=sys.stderr)
+            print("       This repo is gated: accept the Ideogram 4.6 Non-Commercial license on the model page,", file=sys.stderr)
+            print("       then `huggingface-cli login` (or export HF_TOKEN) and retry.", file=sys.stderr)
+            sys.exit(1)
+        pipe.enable_model_cpu_offload()
+        t1 = time.time()
+        print(f"Ideogram 4.6 model ready in {t1 - t0:.1f}s", file=sys.stderr)
     elif args.model == "minimax":
         pipe = None
         print("MiniMax-H3-Image sd.cpp backend ready (no diffusers weights loaded)", file=sys.stderr)
@@ -1399,6 +1457,42 @@ def main():
                     result = pipe(**pipe_kwargs)
                     image = result[0]
                     write_image(image, outpath, prompt, args.seed)
+                if args.cumulative:
+                    cum_outs.append(image)
+                elapsed = time.time() - t_start
+                print(f"{elapsed:.1f}s -> {outpath}", file=sys.stderr)
+                continue
+
+            if args.model == "ideogram":
+                refs_for_ideo, _ideo_labels, ref_file_content, ref_file_images = assemble_edit_refs(
+                    i, input_image, inpath, inline_ref_paths, inline_ref_images, cum_outs,
+                    ref_file_content, ref_file_images, args.ideogram_refs_per_image,
+                    IDEOGRAM46_MAX_CONDITION_IMAGES, "ideogram")
+                generator = torch.Generator(device=args.device).manual_seed(args.seed)
+                pipe_kwargs = dict(
+                    prompt=prompt,
+                    num_inference_steps=IDEOGRAM46_STEPS if args.steps == 4 else args.steps,
+                    guidance_scale=args.guidance_scale if args.guidance_scale is not None else 1.0,
+                    generator=generator,
+                    output_type="pil",
+                )
+                if refs_for_ideo:
+                    pipe_kwargs["reference_images"] = [refs_for_ideo]
+                    # No -w/-h: the edit comes back at the first reference's size (snapped
+                    # to the 32px token grid), which is what precise editing wants.
+                else:
+                    if not (args.width or args.height):
+                        w, h = 1024, 1024
+                        print("Ideogram 4.6: text-to-image without -w/-h; defaulting to 1024x1024", file=sys.stderr)
+                    pipe_kwargs["height"] = h & ~0x1f
+                    pipe_kwargs["width"] = w & ~0x1f
+                if args.guidance_scale is not None and args.guidance_scale != 1.0:
+                    pipe_kwargs["negative_prompt"] = args.ideogram_negative_prompt
+                if not ideogram_snapback:
+                    pipe_kwargs["snapback"] = False
+                result = pipe(**pipe_kwargs)
+                image = result.images[0]
+                write_image(image, outpath, prompt, args.seed)
                 if args.cumulative:
                     cum_outs.append(image)
                 elapsed = time.time() - t_start
