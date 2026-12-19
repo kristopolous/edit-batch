@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch-process images through FLUX.2 klein (GGUF Q4), FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev with a single prompt."""
+"""Batch-process images through FLUX.2 klein (GGUF Q4), FLUX.3 Image Klein, MiniMax-H3-Image, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev with a single prompt."""
 
 import argparse
 import json
@@ -456,7 +456,7 @@ def apply_canny(skeleton):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Batch image processing with FLUX.2 klein Q4 GGUF, FLUX.3 Image Klein, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev",
+        description="Batch image processing with FLUX.2 klein Q4 GGUF, FLUX.3 Image Klein, MiniMax-H3-Image, HiDream-O1-Image, Boogu-Image-0.1-Edit, Qwen-Image-2.1, or Ideogram 4.6 dev",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -497,7 +497,7 @@ def main():
     ## -h is help
     parser.add_argument("--height", type=int, help="Explicit output height (enforced)")
     parser.add_argument("-i", "--in", dest="input_glob", help="Glob pattern for input images (e.g. '*.jpg')")
-    parser.add_argument("-m", "--model", default="flux", choices=["flux", "hidream", "boogu", "qwen-image-2.1", "flux3", "minimax", "ideogram"], help="Model to use (default: flux)")
+    parser.add_argument("-m", "--model", default="flux", choices=["flux", "hidream", "boogu", "qwen-image-2.1", "flux3", "minimax", "ideogram"], help="Model backend (default: flux): flux, hidream, boogu, qwen-image-2.1, flux3, minimax (MiniMax-H3-Image via sd.cpp), or ideogram (Ideogram 4.6 dev)")
     parser.add_argument("-o", "--out", required=True, dest="output_dir", help="Directory to write output images")
     parser.add_argument("-p", "--prompt", required=True, help="Prompt from a file applied to every image")
     parser.add_argument("-r", "--ref", action="append", dest="refs", metavar="IMAGE", help="Reference image(s), can be specified multiple times")

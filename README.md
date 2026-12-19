@@ -130,7 +130,7 @@ You'll need the HiDream repo dependencies installed (`pip install -r /path/to/Hi
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--model` | `flux` | Model to use: `flux`, `hidream`, `boogu`, or `qwen-image-2.1` |
+| `--model` | `flux` | Model to use: `flux`, `hidream`, `boogu`, `qwen-image-2.1`, `flux3`, `minimax`, or `ideogram` |
 | `--model-type` | `full` | `full` (25 steps, guidance 5.0) or `dev` (28 steps, guidance 0.0) |
 | `--guidance-scale` | * | Guidance scale (5.0 full, 0.0 dev) |
 | `--seed` | `42` | Random seed for reproducibility |
@@ -325,6 +325,8 @@ edit-batch -m minimax -o out/ -p prompt.txt --width 2048 --height 2048
 
 **Steps are fixed at 6** (the per-step output heads are distilled for exactly 6 NFEs on the checkpoint's own sigma schedule), so `-s` is ignored and there is no guidance scale or negative prompt.
 
+Requires `sd-cli` built from stable-diffusion.cpp `master-1088` or newer (MiniMax-H3-Image support, leejet/stable-diffusion.cpp#2324) at `~/.cache/flux-batch/sd-cpp/sd-cli` — the same binary as the FLUX.3/Qwen sd paths.
+
 **License:** the [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) is territorial (per the community quantizers' read of it, it excludes the US/EU/UK/KR) and forbids circumventing its safety guardrails — check it before use.
 
 ### Ideogram 4.6 dev Mode
@@ -471,11 +473,16 @@ edit-batch --skeleton --skeleton-strength 0.8 -in "*.jpg" -out out/ -p prompt.tx
 | `--mm3-llm` | `qwen3vl_32b_minimax_h3-Q4_K_M.gguf` | MiniMax-H3-Image text encoder GGUF for `-m minimax` (auto-downloaded from `unsloth/MiniMax-H3-GGUF`) |
 | `--mm3-vae` | `vae/minimax_h3_image_vae_fp16.safetensors` | MiniMax-H3-Image VAE for `-m minimax` (auto-downloaded from `Comfy-Org/MiniMax-H3-Image`) |
 | `--mm3-refs-per-image` | `1` | MiniMax-H3-Image round-robin refs per output (up to 16 refs supported). `0` = input-only edit mode |
+| `--ideogram-model` | `ideogram-ai/Ideogram-4.6-dev` | Ideogram 4.6 dev repo or local dir (fp8/nf4 quantized repos fit 24 GB VRAM). Gated — accept the license and `huggingface-cli login` |
+| `--ideogram-refs-per-image` | `1` | Ideogram round-robin refs per output like `--qwen-refs-per-image`. `0` = input-only edit mode; without refs it's text-to-image at `-w`/`-h` |
+| `--ideogram-no-snapback` | off | Disable snapback (the pipeline re-blends the reference's colors/details onto the edit; needs opencv-python) |
+| `--ideogram-negative-prompt` | — | Ideogram negative prompt; only used when `--guidance-scale` > 1 (the released model was not trained for CFG) |
+| `--ideogram-weights-repo` | — | Override the weights repo in `--ideogram-model` (e.g. `ideogram-ai/Ideogram-4.6-dev-fp8`) while keeping the pipeline structure |
 | `--offset` | `0` | Start reading prompt file from this line (default: 0) |
 | `-rf` / `--ref-file` | — | File listing reference images (one per line); re-read each iteration like `--prompt`, reloads images only on content change |
 | `--shuf` | false | Shuffle input file order randomly |
 | `-nc` | false | No Clobber — skip existing outputs |
-| `--model` | `flux` | Model backend: `flux`, `hidream`, `boogu`, `qwen-image-2.1`, `flux3`, or `minimax` (MiniMax-H3-Image) |
+| `--model` | `flux` | Model backend: `flux`, `hidream`, `boogu`, `qwen-image-2.1`, `flux3`, `minimax` (MiniMax-H3-Image), or `ideogram` (Ideogram 4.6 dev) |
 | `--model-type` | `full` | HiDream variant: `full` (25 steps) or `dev` (28 steps) |
 | `--guidance-scale` | * | HiDream guidance scale (5.0 full, 0.0 dev); also FLUX.3 base checkpoint CFG (default 3.5; no effect on the distilled checkpoint) |
 | `--text-guidance-scale` | `5.0` | Text guidance scale for Boogu |
