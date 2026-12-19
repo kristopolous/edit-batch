@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Batch-process images through FLUX.2 klein or BRIA Fibo 2.0 (GGUF Q4) with a single prompt."""
+
+import argparse
+import sys
+import os
+from pathlib import Path
+from glob import glob
+import time
+
+GGUF_URL = "https://huggingface.co/unsloth/FLUX.2-klein-9B-GGUF/blob/main/flux-2-klein-9b-Q4_K_M.gguf"
+BASE_MODEL = "black-forest-labs/FLUX.2-klein-9B"
+FIBO2_GGUF_URL = "https://huggingface.co/realrebelai/Fibo-2.0_GGUFs/blob/main/fibo2_dev-Q4_0.gguf"
+FIBO2_TURBO_GGUF_URL = "https://huggingface.co/realrebelai/Fibo-2.0_GGUFs/blob/main/fibo2_edit_turbo-Q4_0.gguf"
+
+# model -> (default gguf, default steps, default guidance)
+MODEL_DEFAULTS = {
+    "klein": (GGUF_URL, 4, None),
+    "fibo2": (FIBO2_GGUF_URL, 30, 5.0),
+    "fibo2-turbo": (FIBO2_TURBO_GGUF_URL, 4, 1.0),
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Batch image generation/editing with FLUX.2 klein or BRIA Fibo 2.0 Q4 GGUF",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  flux-batch -in '*.jpg' -out new/ 'repaint this as a disney cartoon'\n"
+            "  flux-batch --model fibo2 -out new/ 'a red vintage bicycle on a mediterranean street'\n"
+            "  flux-batch --model fibo2-turbo -in '*.jpg' -out new/ 'make the background a snowy forest'\n"
+        ),
+    )
+    parser.add_argument("-p" , "--prompt", required=True, help="Prompt from a file applied to every image")
+    parser.add_argument("-out", "--output-dir", required=True, help="Directory to write output images")
+    parser.add_argument("-in", "--input-glob", help="Glob pattern for input images (e.g. '*.jpg')")
+    parser.add_argument("--model", choices=list(MODEL_DEFAULTS), default="klein",
+                        help="Which model to run (default: klein)")
+    parser.add_argument("--gguf", default=None,
+                        help="GGUF file path or URL (default: per-model Q4_0/Q4_K_M from HuggingFace)")
+    parser.add_argument("--guidance", type=float, default=None,
+                        help="Guidance scale (default: per-model; 1.0 disables guidance)")
+    parser.add_argument('-nc', action='store_true', help='No Clobber')
+    parser.add_argument("--device", default="cuda", help="Torch device (default: cuda)")
+    parser.add_argument("--count", default=1, type=int, help="Number of images to make")
+    parser.add_argument("--steps", type=int, default=None, help="Number of inference steps (default: per-model)")
+    parser.add_argument("--ref", action="append", dest="refs", metavar="IMAGE", help="Reference image(s), can be specified multiple times")
+
+    args = parser.parse_args()
+
+    default_gguf, default_steps, default_guidance = MODEL_DEFAULTS[args.model]
+    if args.gguf is None:
+        args.gguf = default_gguf
+    if args.steps is None:
+        args.steps = default_steps
+    if args.guidance is None:
+        args.guidance = default_guidance
+
+    import torch
+    from diffusers import Flux2KleinPipeline, Flux2Transformer2DModel, GGUFQuantizationConfig
+    from diffusers.utils import load_image
+
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("Error: --device cuda but no CUDA detected", file=sys.stderr)
+        sys.exit(1)
+    print(f"using {args.device} | model {args.model}", file=sys.stderr)
+
+    if args.model == "klein":
+        print(f"Loading GGUF {args.gguf} ...", file=sys.stderr)
+        t0 = time.time()
+        transformer = Flux2Transformer2DModel.from_single_file(
+            args.gguf,
+            quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+            torch_dtype=torch.bfloat16,
+            config=BASE_MODEL,
+            subfolder="transformer"
+        )
+        pipe = Flux2KleinPipeline.from_pretrained(
+            BASE_MODEL,
+            transformer=transformer,
+            torch_dtype=torch.bfloat16,
+        )
+    else:
+        from fibo2_loader import load_fibo2_pipeline
+
+        t0 = time.time()
+        pipe = load_fibo2_pipeline(args.gguf, device="cpu", turbo=(args.model == "fibo2-turbo"))
+
+    pipe.enable_model_cpu_offload()
+
+    t1 = time.time()
+    print(f"Model ready in {t1 - t0:.1f}s", file=sys.stderr)
+
+    if args.input_glob:
+        input_files = sorted(glob(args.input_glob))
+        total = len(input_files)
+    else:
+        input_files = [None]
+
+    oldprompt = None
+    refs = [load_image(r) for r in args.refs] if args.refs else []
+    for i, inpath in enumerate(input_files, 1):
+        for c in range(args.count):
+            t_start = time.time()
+
+            if inpath:
+                stem = Path(inpath).stem
+                if args.count > 1:
+                  outpath = out_dir / f"{stem}-{c}.png"
+                else:
+                  outpath = out_dir / f"{stem}.png"
+
+                if args.nc and os.path.exists(outpath):
+                  print(f"Skipping {outpath}")
+                  continue
+
+                input_image = load_image(inpath)
+
+                w, h = input_image.size
+            else:
+                w, h = 1024, 1024
+
+
+            with open(args.prompt) as f:
+                prompt = f.readlines()[0]
+
+            if oldprompt != prompt:
+                print(f"New Prompt: {prompt}")
+
+            gen_kwargs = {
+                "prompt": prompt,
+                "height": h & ~0xf,
+                "width": w & ~0xf,
+                "num_inference_steps": args.steps,
+            }
+
+            if args.guidance is not None:
+                gen_kwargs["guidance_scale"] = args.guidance
+
+            if args.input_glob:
+                gen_kwargs['image'] = [input_image] + refs if refs else input_image
+
+            oldprompt=prompt
+
+            result = pipe(**gen_kwargs)
+            image = result.images[0]
+
+            if inpath:
+                image.save(outpath)
+            else:
+                outpath = out_dir / f"img-{c}.png"
+                image.save(outpath)
+
+            elapsed = time.time() - t_start
+            print(f"{elapsed:.1f}s -> {outpath}", file=sys.stderr)
+
+    print(f"Done. {total if args.input_glob else args.count} images saved to {out_dir}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
