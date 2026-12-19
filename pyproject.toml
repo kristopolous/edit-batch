@@ -28,10 +28,13 @@ classifiers = [
 dependencies = [
     "torch>=2.5.0",
     "torchvision",
-    "diffusers>=0.33.0",
+    # git main, not a pip release: Ideogram46Pipeline (the --model ideogram
+    # backend) is only on main; the newest release (0.43.0) has BriaFibo2 but
+    # not Ideogram46. Drop back to "diffusers>=0.43.0" once it ships in a release.
+    "diffusers @ git+https://github.com/huggingface/diffusers.git",
     "gguf",
     "bitsandbytes",
-    "transformers",
+    "transformers>=5.18",
     "accelerate",
     "mediapipe",
     "opencv-python",

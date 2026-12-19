@@ -11,15 +11,10 @@ A second, simpler entrypoint — **`flux-batch`** — runs FLUX.2 [klein] or **B
 ### Installation
 
 ```bash
-# Base dependencies for all backends (flux, hidream, boogu)
 uv pip install -r pyproject.toml          # or: pip install -r requirements.txt
-
-# Qwen-Image-2.1 (--model qwen-image-2.1), FLUX.3 Image Klein (--model flux3) and
-# Ideogram 4.6 dev (--model ideogram) additionally require a diffusers build with
-# QwenImage21Pipeline / Flux3Transformer2DModel / Ideogram46Pipeline (not yet in pip
-# releases) plus transformers>=5.18:
-uv pip install "git+https://github.com/huggingface/diffusers" "transformers>=5.18"
 ```
+
+This covers every backend. The diffusers dependency is the **git main build**, not a pip release: Qwen-Image-2.1 (`--model qwen-image-2.1`), FLUX.3 Image Klein (`--model flux3`), Ideogram 4.6 dev (`--model ideogram`) and the fibo2 models need `QwenImage21Pipeline` / `Flux3Transformer2DModel` / `Ideogram46Pipeline` / `BriaFibo2Pipeline`, and `Ideogram46Pipeline` is not in any pip release yet (the newest, 0.43.0, has BriaFibo2 but not Ideogram46). `transformers>=5.18` is pinned for the same reason.
 
 **`flash-attn` is optional** and excluded from the base install. It builds from source (no prebuilt wheel covers this platform) and needs a CUDA toolkit (`nvcc`); it is also missing torch from its own build env, so the isolated build fails without one. No backend imports or requires it — attention falls back automatically — so only install it on a machine with the CUDA toolkit where you want the flash kernels:
 

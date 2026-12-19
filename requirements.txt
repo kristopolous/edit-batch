@@ -1,15 +1,16 @@
 torch>=2.5.0
 torchvision
-diffusers>=0.42.0
+# git main, not a pip release: Ideogram46Pipeline (--model ideogram) is only on
+# main; 0.43.0 has BriaFibo2Pipeline but not Ideogram46. See pyproject.toml.
+diffusers @ git+https://github.com/huggingface/diffusers.git
 gguf>=0.10.0
 bitsandbytes
 transformers
 # --model qwen (Qwen-Image-2.1), --model flux3 (FLUX.3 Image Klein) and --model ideogram
-# (Ideogram 4.6 dev) also need transformers>=5.18 + a diffusers build with
-# QwenImage21Pipeline / Flux3Transformer2DModel / Ideogram46Pipeline
-# (pip install -U "git+https://github.com/huggingface/diffusers").
-# The standalone flux-batch script's fibo2 / fibo2-turbo models need diffusers>=0.42
-# (first release with BriaFibo2Pipeline).
+# (Ideogram 4.6 dev) need the diffusers git build above (QwenImage21Pipeline /
+# Flux3Transformer2DModel / Ideogram46Pipeline) + transformers>=5.18.
+# The standalone flux-batch script's fibo2 / fibo2-turbo models need
+# BriaFibo2Pipeline (in the git build; first pip release with it is 0.42).
 accelerate
 mediapipe
 opencv-python
